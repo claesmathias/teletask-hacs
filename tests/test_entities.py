@@ -109,6 +109,7 @@ _mod_issue_registry.IssueSeverity = types.SimpleNamespace(ERROR="error")
 
 _mod_event = types.ModuleType("homeassistant.helpers.event")
 _mod_event.async_call_later = MagicMock()
+_mod_event.async_track_time_interval = MagicMock()
 
 _mod_config_entries = types.ModuleType("homeassistant.config_entries")
 _mod_config_entries.ConfigEntry = MagicMock
@@ -939,3 +940,74 @@ class TestReconnectCleanup:
         await asyncio.sleep(0)
         assert old.cancelled()
         assert client.last_error
+
+
+def _subscribing_hub(components: dict) -> TeletaskHub:
+    hub = TeletaskHub(MagicMock(), "192.168.11.73", 55957, "home", {"componentsTypes": components})
+    hub._parse_config()
+    hub._client = MagicMock()
+    hub._client.connected = True
+    hub._client.log_subscribe = AsyncMock()
+    hub._client.subscribe_device = AsyncMock()
+    hub._client.groupget = AsyncMock()
+    return hub
+
+
+class TestLogSubscriptions:
+    COMPONENTS = {
+        "RELAY": [{"number": 1}, {"number": 2}],
+        "DIMMER": [{"number": 3}],
+    }
+
+    @pytest.fixture(autouse=True)
+    def _fast(self, monkeypatch):
+        monkeypatch.setattr(_hub_mod, "RESYNC_SETTLE_SECONDS", 0)
+
+    async def test_one_log_per_function_type(self):
+        hub = _subscribing_hub(self.COMPONENTS)
+        assert await hub._send_logs() is True
+        sent = [c.args[0] for c in hub._client.log_subscribe.call_args_list]
+        assert sent == [FunctionCode.RELAY, FunctionCode.DIMMER]
+
+    async def test_missing_acknowledge_stops_the_subscribe(self):
+        hub = _subscribing_hub(self.COMPONENTS)
+        hub._client.log_subscribe.side_effect = _client_mod.TeletaskNoAckError("no acknowledge for LOG RELAY")
+        await hub._subscribe_all()
+        # The client dropped the connection; the reconnect subscribes again.
+        hub._client.log_subscribe.assert_awaited_once()
+        hub._client.groupget.assert_not_awaited()
+        assert hub.resyncing is False
+
+    async def test_refresh_resends_logs_while_resyncing(self):
+        hub = _subscribing_hub(self.COMPONENTS)
+        seen: list[bool] = []
+        hub._client.log_subscribe.side_effect = lambda fn: seen.append(hub.resyncing)
+        await hub._refresh_logs()
+        assert seen == [True, True]  # replayed states aren't taken for presses
+        assert hub.resyncing is False
+        hub._client.groupget.assert_not_awaited()
+
+    async def test_refresh_skipped_while_disconnected_or_subscribing(self):
+        hub = _subscribing_hub(self.COMPONENTS)
+        hub._client.connected = False
+        await hub._refresh_logs()
+        hub._client.connected = True
+        hub.resyncing = True
+        await hub._refresh_logs()
+        hub._client.log_subscribe.assert_not_awaited()
+
+    async def test_refresh_is_scheduled_and_cancelled(self):
+        hub = _subscribing_hub(self.COMPONENTS)
+        hub.web_coordinator = MagicMock(async_refresh=AsyncMock())
+        hub._client.connect = AsyncMock(return_value=False)
+        hub._schedule_reconnect = MagicMock()
+        unsub = MagicMock()
+        _mod_event.async_track_time_interval.reset_mock()
+        _mod_event.async_track_time_interval.return_value = unsub
+        await hub.async_setup()
+        args = _mod_event.async_track_time_interval.call_args.args
+        assert args[1] == hub._refresh_logs
+        assert args[2] == _hub_mod.LOG_REFRESH_INTERVAL
+        hub._client.disconnect = AsyncMock()
+        await hub.async_stop()
+        unsub.assert_called_once()

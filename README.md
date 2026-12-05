@@ -808,6 +808,13 @@ The integration maintains a **persistent TCP connection** and receives real-time
 
 On disconnect, the integration automatically reconnects every **30 seconds** and re-subscribes to all components.
 
+The central acknowledges every frame it receives. The subscriptions (LOG) and
+the keep-alive sent every minute must be acknowledged within 2 seconds;
+otherwise the connection counts as broken and is replaced, so the integration
+can't stay connected while no longer receiving changes. The subscriptions are
+also sent again every 5 minutes, because the central drops them after a
+PROSOFT download without closing the connection.
+
 Outgoing commands (turn on/off, set brightness, etc.) use **optimistic updates**: the local state is updated immediately so the HA UI responds without waiting for a push confirmation from the central.
 
 ---

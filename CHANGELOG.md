@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.9.1] — 2026-12-05
+
+### Fixed
+- **Updates could stop arriving while the connection looked fine.** After a
+  reconnect, the central only reports changes for the functions we subscribe
+  to. If it missed one of those requests (for example on a line that falters
+  right after reconnecting), that whole function type went quiet, while the
+  integration still showed as connected. The central acknowledges every
+  request it receives; subscriptions and the keep-alive now have to be
+  acknowledged within 2 seconds, or the connection is replaced and everything
+  is subscribed again. Found by comparing with jeletask 7.1.
+- **Updates stopped after a PROSOFT download.** The central drops all
+  subscriptions after a download without closing the connection. They are now
+  sent again every 5 minutes.
+- **The reason for a dropped connection could be wrong.** When the integration
+  closed the connection itself, the Repairs entry and logs could say the
+  central had closed it.
+
 ## [1.9.0] — 2026-11-19
 
 ### Added

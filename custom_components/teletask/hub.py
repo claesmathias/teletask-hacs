@@ -15,7 +15,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -52,6 +52,12 @@ from .webinfo import SERIAL_PATH, TIME_PATH, CentralInfo, parse_serial_page, par
 _LOGGER = logging.getLogger(__name__)
 
 RECONNECT_INTERVAL = 30  # seconds
+# The central closes every LOG channel after a PROSOFT download (TDS library
+# §3.5) without dropping the connection; sending the LOGs again reopens them.
+LOG_REFRESH_INTERVAL = timedelta(minutes=5)
+# How long a (re)subscribe keeps `resyncing` set after its last frame, so the
+# state replies that follow aren't taken for new presses.
+RESYNC_SETTLE_SECONDS = 1.5
 OUTAGE_ISSUE_DELAY = timedelta(minutes=5)  # disconnected this long → Repairs entry
 
 
@@ -110,6 +116,7 @@ class TeletaskHub:
         self.config = config
         self._client = TeletaskClient(host, port, self._on_event, self._on_disconnect)
         self._reconnect_task: asyncio.Task | None = None
+        self._unsub_log_refresh: CALLBACK_TYPE | None = None
         self._unsub_web: Any = None
         self._components: dict[tuple[int, int], dict] = {}
         self._component_states: dict[tuple[int, int], dict] = {}
@@ -161,12 +168,18 @@ class TeletaskHub:
             )
             self._set_connected(False)
             self._schedule_reconnect()
+        self._unsub_log_refresh = async_track_time_interval(
+            self.hass, self._refresh_logs, LOG_REFRESH_INTERVAL
+        )
         return True
 
     async def async_stop(self) -> None:
         if self._unsub_web:
             self._unsub_web()
             self._unsub_web = None
+        if self._unsub_log_refresh:
+            self._unsub_log_refresh()
+            self._unsub_log_refresh = None
         if self._reconnect_task and not self._reconnect_task.done():
             self._reconnect_task.cancel()
         # The next setup (reload) re-evaluates the connection; an unloaded or
@@ -279,6 +292,48 @@ class TeletaskHub:
         finally:
             self.resyncing = False
 
+    def _log_functions(self) -> list[int]:
+        """Function types to open a LOG channel for, in config order."""
+        return list(dict.fromkeys(
+            fn for fn, _ in self._components if fn not in WRITE_ONLY_FUNCTIONS
+        ))
+
+    async def _send_logs(self) -> bool:
+        """Open the LOG channel of every function type.
+
+        False when the central didn't acknowledge one: the client then has
+        dropped the connection and the reconnect subscribes again.
+        """
+        for fn in self._log_functions():
+            if fn in REPORT_ONLY_FUNCTIONS:
+                # Badge reports need the DoIP per-device subscription on 202/1;
+                # LOG is sent as well for centrals that only know the legacy one.
+                _LOGGER.debug("SUBSCRIBE fn=%d num=1", fn)
+                await self._client.subscribe_device(fn, 1)
+            _LOGGER.debug("LOG subscribe fn=%d", fn)
+            try:
+                await self._client.log_subscribe(fn)
+            except TeletaskNotConnectedError as exc:
+                _LOGGER.warning(
+                    "Could not subscribe to state changes of function %d on the "
+                    "Teletask central (%s); reconnecting", fn, exc,
+                )
+                return False
+            await asyncio.sleep(0.02)
+        return True
+
+    async def _refresh_logs(self, _now: datetime | None = None) -> None:
+        """Reopen the LOG channels a PROSOFT download may have closed."""
+        if not self._client.connected or self.resyncing:
+            return  # a reconnect or subscribe is already doing this
+        _LOGGER.debug("Refreshing LOG subscriptions")
+        self.resyncing = True
+        try:
+            if await self._send_logs():
+                await asyncio.sleep(RESYNC_SETTLE_SECONDS)
+        finally:
+            self.resyncing = False
+
     async def _subscribe_all_inner(self) -> None:
         _LOGGER.debug(
             "Subscribing %d components across %d function types",
@@ -286,20 +341,8 @@ class TeletaskHub:
             len({fn for fn, _ in self._components}),
         )
         # Step 1: Subscribe per function type (LOG covers all components of that type).
-        # The central also sends a "welcome" event with current state for each component.
-        seen: set[int] = set()
-        for fn, number in self._components:
-            if fn in WRITE_ONLY_FUNCTIONS or fn in seen:
-                continue
-            seen.add(fn)
-            if fn in REPORT_ONLY_FUNCTIONS:
-                # Badge reports need the DoIP per-device subscription on 202/1;
-                # LOG is sent as well for centrals that only know the legacy one.
-                _LOGGER.debug("SUBSCRIBE fn=%d num=1", fn)
-                await self._client.subscribe_device(fn, 1)
-            _LOGGER.debug("LOG subscribe fn=%d", fn)
-            await self._client.log_subscribe(fn)
-            await asyncio.sleep(0.02)
+        if not await self._send_logs():
+            return
         # Step 2: GROUPGET per component to guarantee an immediate state reply.
         for fn, number in self._components:
             if not self.can_request_state(fn):
@@ -308,7 +351,7 @@ class TeletaskHub:
             await self._client.groupget(fn, number)
             await asyncio.sleep(0.02)
         _LOGGER.debug("Waiting for central to deliver all subscription replies…")
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(RESYNC_SETTLE_SECONDS)
         _LOGGER.debug("Subscription complete. Cached states: %s", self._component_states)
 
     # ------------------------------------------------------------------
