@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.9.2] — 2026-12-05
+
+### Fixed
+- **Deprecation warnings at startup in Home Assistant 2026.11.** Climate
+  zones now use Home Assistant's new temperature API (`native_*`) where it
+  exists, and keep the old one on older versions; the old one stops working
+  in 2027.11. The central's device entry is now looked up by its registry id
+  instead of the deprecated identifier lookup, which stops working in 2027.8.
+
 ## [1.9.1] — 2026-12-05
 
 ### Fixed

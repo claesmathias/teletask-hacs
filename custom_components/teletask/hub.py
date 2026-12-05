@@ -240,8 +240,12 @@ class TeletaskHub:
     @callback
     def _async_sync_device_registry(self) -> None:
         """Push refreshed versions/serial/MAC into the central's device entry."""
+        if self.central_device_id is None:
+            return  # setup registers the central with the info it has then
+        # By registry id: looking it up by identifier (async_get_device) is
+        # deprecated, and its replacement only exists in HA 2026.11+.
         registry = dr.async_get(self.hass)
-        device = registry.async_get_device(identifiers={(DOMAIN, self.central_id)})
+        device = registry.async_get(self.central_device_id)
         if device is None:
             return
         info = self.central_device_info
