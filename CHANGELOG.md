@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.9.3] — 2026-12-17
+
+### Fixed
+- **Phantom relays such as `RELAY #7168` in the log.** When a PICOS has no
+  component with the number you asked for (a wrong number, or a DoIP-only
+  type such as `DIGITALINPUT`), it answers without a state. That answer was
+  read as a relay with a nonsense number. It is now recognised, and the log
+  warns once which component the central doesn't have. For a DoIP-only type
+  it suggests `INPUT` instead.
+- **Removed components left their device behind.** Deleting a component,
+  or changing its type or number, kept the old device (and its entities)
+  in Home Assistant, and the device page had no Delete button. Devices of
+  components that are no longer in the configuration are now removed when
+  the integration loads, and can also be deleted by hand.
+
+### Changed
+- **Clearer type names in the options.** `INPUT` is now *Inputs: push
+  buttons and wired inputs (e.g. TDS12117)*, and the DoIP types say *DoIP
+  centrals only, not PICOS*. Before, a wired input on a PICOS looked like it
+  belonged under *Digital inputs*, which a PICOS doesn't have.
+- The README explains how to find an input's number (it isn't the terminal
+  number) and that it needs *Edge triggered* in PROSOFT.
+
 ## [1.9.2] — 2026-12-05
 
 ### Fixed

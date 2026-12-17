@@ -77,11 +77,46 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         config_entry_id=entry.entry_id, **hub.central_device_info
     )
     hub.central_device_id = central_device.id
+    _async_remove_stale_devices(hass, entry, hub)
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = hub
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+def _is_stale(hub: TeletaskHub, device: dr.DeviceEntry) -> bool:
+    """A component device whose component is no longer in the configuration."""
+    current = {hub.central_id} | {
+        f"{hub.central_id}_{fn}_{num}" for fn, num in hub.components
+    }
+    ids = [ident for domain, ident in device.identifiers if domain == DOMAIN]
+    return bool(ids) and not any(ident in current for ident in ids)
+
+
+def _async_remove_stale_devices(
+    hass: HomeAssistant, entry: ConfigEntry, hub: TeletaskHub
+) -> None:
+    """Remove the devices (and so their entities) of deleted components.
+
+    Without this, a component removed from the configuration (or moved to
+    another type or number) leaves its device and entities behind.
+    """
+    if not hub.components:
+        return  # an empty configuration is more likely a mistake than a wish
+    dev_reg = dr.async_get(hass)
+    for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+        if _is_stale(hub, device):
+            _LOGGER.info("Removing %s: no longer in the configuration", device.name)
+            dev_reg.async_remove_device(device.id)
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device: dr.DeviceEntry
+) -> bool:
+    """Let the user delete a device whose component is no longer configured."""
+    hub: TeletaskHub | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    return hub is not None and _is_stale(hub, device)
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

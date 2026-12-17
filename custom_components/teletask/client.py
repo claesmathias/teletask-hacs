@@ -175,6 +175,9 @@ class TeletaskEvent:
     number: int
     state: dict[str, Any]
     raw: bytes = b""  # state bytes as received, for type-dependent decoding (sensors)
+    # The central answered a state request without a state: it has no such
+    # component (wrong number, or a function it doesn't know). state is {}.
+    not_found: bool = False
 
 
 # ----------------------------------------------------------------------
@@ -411,6 +414,9 @@ class TeletaskClient:
         self._keep_alive_task: asyncio.Task | None = None
         self._receive_task: asyncio.Task | None = None
         self._subscribed_components: list[tuple[int, int]] = []
+        # (function, number) we asked the state of: a reply without a state
+        # for one of these means the central has no such component.
+        self._requested: set[tuple[int, int]] = set()
         # One frame on the wire at a time, so an acknowledge belongs to the
         # frame that waits for it (_ack_waiter) and not to one sent in between.
         self._send_lock = asyncio.Lock()
@@ -517,9 +523,11 @@ class TeletaskClient:
         ])))
 
     async def get_state(self, function: int, number: int) -> None:
+        self._requested.add((function, number))
         await self._send(self._build_get(function, number))
 
     async def groupget(self, function: int, number: int) -> None:
+        self._requested.add((function, number))
         await self._send(self._build_groupget(function, [number]))
 
     async def log_subscribe(self, function: int) -> None:
@@ -831,6 +839,16 @@ class TeletaskClient:
             # State bytes start at index 8 (after ERROR byte at [7]).
             state_bytes = bytes(frame[8:-1])
         elif command == CMD_GET:
+            if len(frame) == 8 and frame[3] == self._central_id:
+                # [STX, 07, 0x06, CID, FN, NUM_HI, NUM_LO, CS]: a PICOS sends a
+                # state request back like this, without a state, when it has
+                # no such component. A no-CID push has the same length, so it
+                # only counts as this when it names a component we asked for.
+                key = (frame[4], (frame[5] << 8) | frame[6])
+                if key in self._requested:
+                    return TeletaskEvent(
+                        function=key[0], number=key[1], state={}, not_found=True
+                    )
             # PICOS LOG push: [STX, LEN, 0x06, FN, NUM_HI, NUM_LO, STATE..., CS]
             # (PICOS omits the CID byte that MICROS+ includes)
             function = frame[3]

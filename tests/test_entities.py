@@ -1011,3 +1011,35 @@ class TestLogSubscriptions:
         hub._client.disconnect = AsyncMock()
         await hub.async_stop()
         unsub.assert_called_once()
+
+
+class TestComponentNotFound:
+    """The central answers a state request without a state: no such component."""
+
+    def _hub(self) -> TeletaskHub:
+        return _subscribing_hub({
+            "DIGITALINPUT": [{"number": 15, "description": "Detector"}],
+            "FLAG": [{"number": 4, "description": "Spotlight"}],
+        })
+
+    def _not_found(self, fn: int, number: int):
+        return _client_mod.TeletaskEvent(function=fn, number=number, state={}, not_found=True)
+
+    def test_warns_once_with_doip_hint(self, caplog):
+        hub = self._hub()
+        with caplog.at_level("WARNING"):
+            hub._on_event(self._not_found(FunctionCode.DIGITALINPUT, 15))
+            hub._on_event(self._not_found(FunctionCode.DIGITALINPUT, 15))
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 1
+        assert 'no DIGITALINPUT 15 ("Detector")' in warnings[0]
+        assert "use INPUT" in warnings[0]
+        # Not stored as a state: the entity stays unknown.
+        assert hub._component_states[(FunctionCode.DIGITALINPUT, 15)] == {}
+
+    def test_classic_type_points_to_prosoft(self, caplog):
+        hub = self._hub()
+        with caplog.at_level("WARNING"):
+            hub._on_event(self._not_found(FunctionCode.FLAG, 4))
+        assert "Check the number in PROSOFT" in caplog.text
+        assert "DoIP" not in caplog.text

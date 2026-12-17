@@ -46,7 +46,7 @@ from .client import (
     display_targets,
     wrap_display_text,
 )
-from .const import DOMAIN, SIGNAL_HUB_CONNECTION, SIGNAL_HUB_STATUS, SIGNAL_STATE_UPDATED
+from .const import DOIP_ONLY_TYPES, DOMAIN, SIGNAL_HUB_CONNECTION, SIGNAL_HUB_STATUS, SIGNAL_STATE_UPDATED
 from .webinfo import SERIAL_PATH, TIME_PATH, CentralInfo, parse_serial_page, parse_time_page
 
 _LOGGER = logging.getLogger(__name__)
@@ -120,6 +120,8 @@ class TeletaskHub:
         self._unsub_web: Any = None
         self._components: dict[tuple[int, int], dict] = {}
         self._component_states: dict[tuple[int, int], dict] = {}
+        # Components the central said it doesn't have, warned about once.
+        self._not_found: set[tuple[int, int]] = set()
         # Control-connection status, shown by the central's diagnostic entities.
         self.connected = False
         self.last_event: datetime | None = None
@@ -440,6 +442,9 @@ class TeletaskHub:
         self.last_event = dt_util.utcnow()
         async_dispatcher_send(self.hass, self.status_signal)
         key = (event.function, event.number)
+        if event.not_found:
+            self._warn_not_found(key)
+            return
         if event.function == FunctionCode.SENSOR and event.raw and key in self._components:
             # The report layout is the same for every sensor zone; how its
             # values convert depends on the sensor type in config.json.
@@ -465,6 +470,26 @@ class TeletaskHub:
             number=event.number,
         )
         async_dispatcher_send(self.hass, signal, event.state)
+
+    def _warn_not_found(self, key: tuple[int, int]) -> None:
+        if key in self._not_found:
+            return
+        self._not_found.add(key)
+        comp = self._components.get(key)
+        if comp is None:
+            _LOGGER.debug("Central has no function %d number %d", *key)
+            return
+        type_name = comp["function_name"]
+        hint = (
+            f" {type_name} exists only on centrals with the DoIP protocol (PROSOFT 5);"
+            " for an input on a TDS12117 or a push button, use INPUT."
+            if type_name in DOIP_ONLY_TYPES
+            else " Check the number in PROSOFT."
+        )
+        _LOGGER.warning(
+            'The Teletask central has no %s %d ("%s"), so it stays unknown.%s',
+            type_name, key[1], comp["description"], hint,
+        )
 
     @callback
     def _on_disconnect(self) -> None:
