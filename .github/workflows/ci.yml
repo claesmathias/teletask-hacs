@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly, so a new Home Assistant release or a newly published
+    # vulnerability shows up even when nothing in the repo changed.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          cache: pip
+      - name: Install test dependencies
+        run: pip install -r requirements-test.txt pytest-homeassistant-custom-component pip-audit
+      - name: Unit tests
+        # The Home Assistant pytest plugin blocks sockets and changes the event
+        # loop, which breaks these plain tests, so it is turned off here.
+        # test_connection.py needs a live central and is skipped in CI.
+        run: pytest -p no:homeassistant tests --ignore=tests/ha --ignore=tests/test_connection.py
+      - name: Home Assistant tests (latest Home Assistant)
+        run: pytest tests/ha
+      - name: Audit this repo's dependencies for known vulnerabilities
+        # Only requirements-test.txt: the integration itself has no
+        # requirements, and Home Assistant's own pinned packages (pulled in by
+        # the test harness) are Home Assistant's to fix, not this repo's.
+        run: pip-audit -r requirements-test.txt
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: hacs/action@main
+        with:
+          category: integration
