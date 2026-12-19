@@ -328,6 +328,62 @@ async def test_diagnostics(hass: HomeAssistant, central) -> None:
     assert diag["connection"]["outage_since"] is not None
 
 
+async def test_lost_connection_raises_repairs_issue(hass: HomeAssistant, central) -> None:
+    """A lasting outage shows a Repairs entry in Settings, and a reconnect clears it."""
+    from datetime import timedelta
+
+    from homeassistant.helpers import issue_registry as ir
+    from homeassistant.helpers.translation import async_get_translations
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    issue_id = f"central_unreachable_{CID}"
+    registry = ir.async_get(hass)
+    with patch("custom_components.teletask.hub.RECONNECT_INTERVAL", 0.2):
+        await _setup(hass, _entry(central.port))
+        assert registry.async_get_issue(DOMAIN, issue_id) is None
+
+        # The central goes away and stays away: reconnects are refused.
+        # (No wait_closed(): it would wait for the hub's half-closed socket.)
+        central.server.close()
+        for writer in central.writers:
+            writer.close()
+        central.writers.clear()
+        await asyncio.sleep(0.5)
+        await hass.async_block_till_done()
+
+        # Not before the grace period: short blips must not raise an issue.
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=4))
+        await hass.async_block_till_done()
+        assert registry.async_get_issue(DOMAIN, issue_id) is None
+
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=6))
+        await hass.async_block_till_done()
+        issue = registry.async_get_issue(DOMAIN, issue_id)
+        assert issue is not None and issue.active
+        assert issue.severity == ir.IssueSeverity.ERROR
+        assert issue.translation_key == "central_unreachable"
+        placeholders = issue.translation_placeholders
+        assert placeholders["host"] == "127.0.0.1"
+        assert "Connect call failed" in placeholders["error"]  # latest retry's error
+
+        # The text Settings → Repairs shows renders with these placeholders.
+        strings = await async_get_translations(hass, "en", "issues", [DOMAIN])
+        prefix = f"component.{DOMAIN}.issues.central_unreachable"
+        assert strings[f"{prefix}.title"] == "Teletask central unit unreachable"
+        text = strings[f"{prefix}.description"].format(**placeholders)
+        assert f"**{CID}** at `127.0.0.1:{central.port}`" in text
+
+        # The central comes back on the same port: the issue disappears.
+        central.server = await asyncio.start_server(central._handle, "127.0.0.1", central.port)
+        for _ in range(50):
+            await asyncio.sleep(0.1)
+            await hass.async_block_till_done()
+            if registry.async_get_issue(DOMAIN, issue_id) is None:
+                break
+        assert registry.async_get_issue(DOMAIN, issue_id) is None
+
+
 async def test_invalid_service_input_is_reported(hass: HomeAssistant, central) -> None:
     await _setup(hass, _entry(central.port))
     notify_id = _entity_id(hass, "notify", f"teletask_{CID}_54_1000")
