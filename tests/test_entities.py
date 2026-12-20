@@ -825,7 +825,13 @@ class TestOutageRepairs:
         monkeypatch.setattr(_hub_mod, "RECONNECT_INTERVAL", 0)
         self.hub._set_connected(False)
         self.hub._client.connected = False
-        self.hub._client.connect = AsyncMock(side_effect=[False, False, True])
+        results = iter([False, False, True])
+
+        async def connect():
+            self.hub._client.connected = next(results)
+            return self.hub._client.connected
+
+        self.hub._client.connect = AsyncMock(side_effect=connect)
         self.hub._subscribe_all = AsyncMock()
         with caplog.at_level(_logging.DEBUG, logger=_hub_mod._LOGGER.name):
             await self.hub._reconnect_loop()
@@ -836,6 +842,37 @@ class TestOutageRepairs:
         assert sum("Reconnect attempt" in m for m in debugs) == 2
         assert self.hub.connected is True
         self.hub._subscribe_all.assert_awaited_once()
+
+    async def test_drop_during_resubscribe_keeps_retrying(self, monkeypatch):
+        """A connection lost while the reconnect subscribes must be retried.
+
+        The drop calls _on_disconnect from inside the reconnect task, so
+        _schedule_reconnect sees that task still running and does nothing:
+        the loop itself has to carry on, or the hub stays down for good.
+        """
+        monkeypatch.setattr(_hub_mod, "RECONNECT_INTERVAL", 0)
+        client = self.hub._client
+        client.connected = False
+        client.connect = AsyncMock(side_effect=lambda: setattr(client, "connected", True) or True)
+        subscribes = 0
+
+        async def subscribe_all():
+            nonlocal subscribes
+            subscribes += 1
+            if subscribes == 1:  # no acknowledge for a LOG: the client drops
+                client.connected = False
+                self.hub._on_disconnect()
+
+        self.hub._subscribe_all = subscribe_all
+        self.hub.hass.loop.create_task = MagicMock()
+        self.hub._set_connected(False)
+        self.hub._reconnect_task = asyncio.ensure_future(self.hub._reconnect_loop())
+        await asyncio.wait_for(self.hub._reconnect_task, 1)
+        self.hub.hass.loop.create_task.assert_not_called()  # the guard held
+        assert client.connect.await_count == 2
+        assert subscribes == 2
+        assert self.hub.connected is True
+        assert self.hub.outage_since is None
 
 
 @pytest.mark.parametrize(

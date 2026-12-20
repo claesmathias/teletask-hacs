@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.9.4] — 2026-12-20
+
+### Fixed
+- **The integration could stay disconnected until Home Assistant restarted.**
+  If the connection dropped again while a reconnect was re-subscribing (for
+  example, the central didn't acknowledge a LOG request while busy), no
+  further reconnect was scheduled. The *Teletask central unit unreachable*
+  repair then stayed until a restart or reload. The reconnect now keeps
+  retrying every 30 seconds until the subscription succeeds.
+
 ## [1.9.3] — 2026-12-17
 
 ### Fixed

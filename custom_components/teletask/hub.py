@@ -772,7 +772,13 @@ class TeletaskHub:
             if connected:
                 self._set_connected(True)
                 await self._subscribe_all()
-                return
+                if self._client.connected:
+                    return
+                # Lost again while subscribing (e.g. a LOG the central didn't
+                # acknowledge). _on_disconnect ran inside this task, so
+                # _schedule_reconnect saw it running and did nothing: this
+                # loop has to retry, or the hub stays down for good.
+                continue
             # Only the start and end of an outage are logged at WARNING; the
             # individual retries would otherwise add an error every 30 s.
             _LOGGER.debug(
