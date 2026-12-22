@@ -24,7 +24,12 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-test.txt
       - name: Install test dependencies
-        run: pip install -r requirements-test.txt pytest-homeassistant-custom-component pip-audit
+        run: |
+          pip install -r requirements-test.txt pytest-homeassistant-custom-component pip-audit
+          # pip ignores Home Assistant's package constraints, so a newer
+          # habluetooth than Home Assistant pins can break its test harness.
+          constraints=$(python -c "import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / 'package_constraints.txt')")
+          pip install -c "$constraints" habluetooth
       - name: Unit tests
         # The Home Assistant pytest plugin blocks sockets and changes the event
         # loop, which breaks these plain tests, so it is turned off here.
