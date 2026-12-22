@@ -457,3 +457,37 @@ async def test_migration_renames_input_and_timed_function_ids(hass: HomeAssistan
     assert ent_reg.async_get(old_timed.entity_id).unique_id == f"teletask_{CID}_5_5"
     assert ent_reg.async_get(old_button.entity_id).unique_id == f"teletask_{CID}_52_4"
     assert dev_reg.async_get(device.id).identifiers == {(DOMAIN, f"{CID}_52_4")}
+
+
+async def test_debug_option_leaves_home_assistant_log_levels_alone(
+    hass: HomeAssistant, central
+) -> None:
+    """With the option off, Home Assistant's own log levels apply: it never
+    forces WARNING. Turning it on sets DEBUG; off again restores the levels."""
+    import logging
+
+    client = logging.getLogger("custom_components.teletask.client")
+    parent = logging.getLogger("custom_components.teletask")
+    # As after Home Assistant's "Enable debug logging" or `logger:` settings.
+    parent.setLevel(logging.INFO)
+    client.setLevel(logging.NOTSET)
+    try:
+        entry = _entry(central.port)
+        await _setup(hass, entry)
+        assert parent.level == logging.INFO and client.level == logging.NOTSET
+
+        hass.config_entries.async_update_entry(entry, options={"debug_log": True})
+        await hass.async_block_till_done()
+        assert parent.level == logging.DEBUG and client.level == logging.DEBUG
+
+        hass.config_entries.async_update_entry(entry, options={"debug_log": False})
+        await hass.async_block_till_done()
+        assert parent.level == logging.INFO and client.level == logging.NOTSET
+
+        # Unloading with the option on restores the levels too.
+        hass.config_entries.async_update_entry(entry, options={"debug_log": True})
+        await hass.async_block_till_done()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert parent.level == logging.INFO and client.level == logging.NOTSET
+    finally:
+        parent.setLevel(logging.NOTSET)

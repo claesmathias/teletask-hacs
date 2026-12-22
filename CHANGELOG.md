@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.9.5] — 2026-12-22
+
+### Fixed
+- **Home Assistant's *Enable debug logging* did nothing for Teletask.** With the
+  *Enable debug logging (TX/RX bytes)* setting off, the integration forced its
+  loggers to WARNING at every start and options change, overriding Home
+  Assistant's own debug logging and any `logger:` settings in
+  configuration.yaml. The setting now only changes the log level while it is
+  on, and puts the previous levels back when it is turned off or the
+  integration unloads.
+
 ## [1.9.4] — 2026-12-20
 
 ### Fixed
